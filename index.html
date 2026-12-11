@@ -248,6 +248,10 @@ pre.code .slot.ok{border-color:#3ecf8e;background:rgba(62,207,142,.2)} pre.code 
 pre.code.txt{font-family:var(--f-body);font-size:15px;line-height:2.2;background:var(--surface2);color:var(--ink);border:1px solid var(--line)}
 pre.code.txt .slot{min-width:64px;font-weight:600}
 .oline.txt{font-family:var(--f-body);font-size:14px;background:var(--surface2);color:var(--ink)}
+/* Fenêtre modale (Pack IA) */
+.modal-ov{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px}
+.modal{width:100%;max-width:560px;max-height:92vh;overflow-y:auto;box-shadow:0 12px 40px rgba(0,0,0,.35)}
+.modal textarea.inp{font:inherit;font-size:14px;line-height:1.45;resize:vertical;min-height:180px}
 </style>
 <header class="top">
   <button class="back" id="back" aria-label="Retour" hidden>‹</button>
@@ -264,6 +268,7 @@ pre.code.txt .slot{min-width:64px;font-weight:600}
   <button data-v="account" data-icon="user"><i></i>Compte</button>
 </nav>
 <script src="vendor/supabase.js"></script>
+<script src="vendor/jszip.min.js"></script>
 <script>// Renseigner ici l'URL du projet Supabase et la clé publique « anon » (elle peut être publique : la sécurité vient des règles RLS).
 window.SUPA = { url: 'https://povzsyqvynmmdubijmkh.supabase.co', key: 'sb_publishable_i3IiLRmRqfVR1Fb00J0T3A_2BvSCGBi' };
 
@@ -346,8 +351,36 @@ window.Cloud = (function(){
     if (p.error || g.error) return null;
     return { profiles: p.data || [], progress: g.data || [] };
   }
+  // ---------- Bibliothèque de cours (bucket privé « library » + table library_files) ----------
+  async function libraryList() {
+    const r = await wrap(() => sb.from('library_files').select('*').order('created_at', { ascending: false }));
+    lastError = r.error ? (r.error.message || String(r.error)) : null;
+    return r.error ? null : r.data;
+  }
+  async function libraryUpload(file, meta) {
+    const uid = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2);
+    const path = meta.subject + '/' + uid + '-' + window.Library.safeFileName(file.name);
+    // Le navigateur laisse parfois le type vide (.md, .docx…) : on force celui déduit de l'extension, sinon le bucket refuse le fichier.
+    const up = await sb.storage.from('library').upload(path, new File([file], file.name, { type: meta.mime }), { contentType: meta.mime, upsert: false });
+    if (up.error) throw up.error;
+    const row = { subject: meta.subject, chapters: meta.chapters || [], title: meta.title, file_path: path, file_name: file.name, size: file.size, mime: meta.mime, uploader_name: meta.uploaderName || null };
+    const ins = await sb.from('library_files').insert(row).select().single();
+    if (ins.error) { await wrap(() => sb.storage.from('library').remove([path])); throw ins.error; }
+    return ins.data;
+  }
+  async function libraryDownload(path) {
+    const r = await sb.storage.from('library').download(path);
+    if (r.error) throw r.error;
+    return r.data;
+  }
+  async function libraryDelete(row) {
+    const s = await sb.storage.from('library').remove([row.file_path]);
+    if (s.error) throw s.error;
+    const r = await sb.from('library_files').delete().eq('id', row.id);
+    if (r.error) throw r.error;
+  }
   function onAuth(cb) { if (ok()) sb.auth.onAuthStateChange((ev, s) => cb(ev, s)); }
-  return { lastError: () => lastError, resetPassword, updatePassword, enabled: ok, online, session, signUp, signIn, signOut, profile, pullProgress, pushProgress, exams, addExam, delExam, packs, addPack, setPackActive, delPack, members, onAuth };
+  return { lastError: () => lastError, resetPassword, updatePassword, enabled: ok, online, session, signUp, signIn, signOut, profile, pullProgress, pushProgress, exams, addExam, delExam, packs, addPack, setPackActive, delPack, members, libraryList, libraryUpload, libraryDownload, libraryDelete, onAuth };
 })();
 
 // Packs de contenu : matières, chapitres et questions ajoutés depuis l'espace admin (format JSON « revisions-pack-1 »).
@@ -7370,6 +7403,124 @@ M('java','j7',"Quelles affirmations sur GenericToString sont vraies ?",["Elle ut
 
 QUESTIONS.forEach(function(q){ if (q.prof && !q.notes && NOTES[q.src]) q.notes = NOTES[q.src]; });
 
+// Bibliothèque de cours : logique pure (validation, noms de fichiers, export Markdown des cours officiels, prompt IA).
+// Aucun accès réseau ni DOM : testable sous Node (tests/library.test.js).
+(function(root){
+  const MAX_BYTES = 26214400; // 25 Mo
+  const EXT_MIME = {
+    pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+    doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    txt: 'text/plain', md: 'text/markdown'
+  };
+  const extOf = name => { const m = /\.([A-Za-z0-9]+)$/.exec(String(name || '')); return m ? m[1].toLowerCase() : ''; };
+
+  function fmtSize(b) {
+    const f = (x, u) => (Math.round(x * 10) / 10).toString().replace('.', ',') + ' ' + u;
+    if (b < 1024) return b + ' o';
+    if (b < 1048576) return f(b / 1024, 'Ko');
+    return f(b / 1048576, 'Mo');
+  }
+
+  function validateUpload(file) {
+    if (!file || !file.name) return { ok: false, error: 'Aucun fichier choisi.' };
+    const mime = EXT_MIME[extOf(file.name)];
+    if (!mime) return { ok: false, error: 'Type de fichier non accepté (PDF, images, Word, PowerPoint, texte ou Markdown).' };
+    if (!(file.size > 0)) return { ok: false, error: 'Ce fichier est vide.' };
+    if (file.size > MAX_BYTES) return { ok: false, error: 'Fichier trop gros (' + fmtSize(file.size) + ') : 25 Mo maximum.' };
+    return { ok: true, mime };
+  }
+
+  function safeFileName(name) {
+    const ext = extOf(name);
+    let base = String(name || '').replace(/\.[A-Za-z0-9]+$/, '');
+    base = base.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[_.]+|[_.]+$/g, '');
+    if (!base) base = 'fichier';
+    return base.slice(0, 80) + (ext ? '.' + ext : '');
+  }
+
+  function uniqueName(name, taken) {
+    const m = /^(.*?)(\.[^.]*)?$/.exec(name); const base = m[1], ext = m[2] || '';
+    let out = name, n = 1;
+    while (taken.has(out)) { n++; out = base + ' (' + n + ')' + ext; }
+    taken.add(out);
+    return out;
+  }
+
+  const ENT = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&nbsp;': ' ', '&quot;': '"', '&#39;': "'" };
+  function htmlToMd(html) {
+    let s = String(html || '');
+    s = s.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_, c) => '\n```\n' + c.replace(/<[^>]+>/g, '') + '\n```\n');
+    s = s.replace(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi, '\n\n### $1\n\n');
+    s = s.replace(/<(b|strong)[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**');
+    s = s.replace(/<(i|em)[^>]*>([\s\S]*?)<\/\1>/gi, '*$2*');
+    s = s.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '`$1`');
+    s = s.replace(/<li[^>]*>/gi, '\n- ').replace(/<\/li>/gi, '');
+    s = s.replace(/<\/t[dh]>\s*<t[dh][^>]*>/gi, ' | ').replace(/<\/tr>/gi, '\n');
+    s = s.replace(/<\/span>\s*(?=<(p|div|ul|ol|table)\b)/gi, '\n\n');
+    s = s.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|ul|ol|table|tr)>/gi, '\n\n');
+    s = s.replace(/<[^>]+>/g, '');
+    s = s.replace(/&(amp|lt|gt|nbsp|quot|#39);/g, m => ENT[m]);
+    return s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  // Une question → bloc Markdown (réponse(s) marquées ✔)
+  function questionMd(q, n) {
+    const o = Array.isArray(q.o) ? q.o : [];
+    const out = [n + '. ' + String(q.q || '').trim()];
+    if (q.t === 'multi') {
+      o.forEach((x, i) => out.push('   - ' + ((q.good || []).includes(i) ? '✔ ' : '') + x));
+    } else if (q.t === 'list') {
+      out.push('   À citer : ' + q.need + (q.need < o.length ? ' parmi ' + o.length : ''));
+      o.forEach(x => out.push('   - ' + x));
+    } else if (q.t === 'open') {
+      out.push('   Réponse : ' + (o[0] || ''));
+    } else if (q.t) {
+      out.push('   (Question de code ou de schéma : à refaire dans l\'app.)');
+      if (q.code) out.push('   ```', ...String(q.code).split('\n').map(l => '   ' + l), '   ```');
+    } else {
+      o.forEach((x, i) => out.push('   - ' + (i === q.a ? '✔ ' : '') + x));
+    }
+    if (q.e) out.push('   Explication : ' + q.e);
+    return out.join('\n');
+  }
+
+  function officialMd(S, ctx) {
+    const simple = (ctx && ctx.simple) || {}, questions = (ctx && ctx.questions) || [];
+    const out = ['# ' + S.name + ' : cours officiels et QCM', ''];
+    (S.chapters || []).forEach((c, i) => {
+      out.push('## ' + (i + 1) + '. ' + c.title);
+      if (c.sub) out.push('_' + c.sub + '_');
+      const sm = htmlToMd(simple[c.id] || ''), fm = htmlToMd(c.html || '');
+      if (sm) out.push('', '### Explication simple', '', sm);
+      if (fm && fm !== sm) out.push('', '### Fiche détaillée', '', fm);
+      const qs = questions.filter(q => q.c === c.id);
+      if (qs.length) { out.push('', '### Questions (' + qs.length + ')', ''); qs.forEach((q, k) => out.push(questionMd(q, k + 1), '')); }
+      out.push('');
+    });
+    return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  }
+
+  function buildPrompt(subjectName, nFiles) {
+    const where = nFiles > 0
+      ? 'les fichiers de cours de mes camarades dans le dossier `fichiers/`'
+      : 'aucun fichier d\'élève n\'a encore été ajouté pour cette matière (tu n\'as donc que le fichier officiel)';
+    return [
+      'Tu es mon tuteur de révision pour la matière « ' + subjectName + ' » (MIAGE).',
+      '',
+      'Je te joins : le fichier `cours_officiels_*.md` (cours et QCM de référence de mon app de révision) et ' + where + '.',
+      '',
+      '1. Lis tout, en considérant le fichier « officiel » comme la référence en cas de contradiction.',
+      '2. Fais-moi une synthèse structurée par chapitre (définitions, formules, pièges).',
+      '3. Puis interroge-moi : pose-moi les questions une par une, dans le style des QCM de l\'app, corrige-moi, explique mes erreurs, et reviens plus tard sur celles que j\'ai ratées.',
+      '',
+      'Signale-moi ce qui manque dans les cours par rapport aux QCM.'
+    ].join('\n');
+  }
+
+  root.Library = { MAX_BYTES, EXT_MIME, validateUpload, safeFileName, uniqueName, fmtSize, htmlToMd, officialMd, buildPrompt };
+})(typeof window !== 'undefined' ? window : globalThis);
+
 (function(){
 'use strict';
 const $ = s => document.querySelector(s);
@@ -7435,11 +7586,11 @@ function render() {
   const chip = $('#subjchip');
   chip.hidden = !subjViews.includes(view.name);
   chip.querySelector('span').textContent = subj().short;
-  const tabFor = { home:'home', subject:'home', courses:'courses', chapter:'courses', quizsetup:'quizsetup', quiz:'quizsetup', result:'quizsetup', errors:'errors', account:'account', admin:'account' };
+  const tabFor = { home:'home', subject:'home', courses:'courses', chapter:'courses', library:'courses', quizsetup:'quizsetup', quiz:'quizsetup', result:'quizsetup', errors:'errors', account:'account', admin:'account' };
   $('.tabs').hidden = view.name === 'auth';
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === tabFor[view.name]));
   const m = $('#main'); m.innerHTML = '';
-  ({ auth:vAuth, home:vHome, subject:vSubject, courses:vCourses, chapter:vChapter, quizsetup:vSetup, quiz:vQuiz, result:vResult, errors:vErrors, account:vAccount, admin:vAdmin })[view.name](m);
+  ({ auth:vAuth, home:vHome, subject:vSubject, courses:vCourses, chapter:vChapter, library:vLibrary, quizsetup:vSetup, quiz:vQuiz, result:vResult, errors:vErrors, account:vAccount, admin:vAdmin })[view.name](m);
 }
 
 // ---------- Accueil : choix de la matière + examens à venir ----------
@@ -7604,6 +7755,9 @@ function vCourses(m) {
   const S = subj(); setTop('Cours', false);
   m.append(el('h2', null, S.name));
   m.append(el('p', 'sub', 'Chaque chapitre a une explication simple (pour comprendre) et une fiche détaillée (pour réviser).'));
+  const lib = el('button', 'btn ghost', 'Bibliothèque de la classe (fichiers des élèves)'); lib.style.marginBottom = '14px';
+  lib.onclick = () => { libRows = null; go({ name:'library', subject:S.id }); };
+  m.append(lib);
   partsOf(S).forEach(P => {
     if (P.nolist) return;
     if (P.label) m.append(el('h3', 'sect', P.label));
@@ -8081,6 +8235,157 @@ function vAccount(m) {
   const st = el('div', 'stack');
   SUBJECTS.forEach(S => { const p = subjectProgress(S); const r = el('button', 'row'); r.innerHTML = '<div class="n"></div><div class="t"><b></b><span></span><div class="bar dk"><i></i></div></div><div class="chev">›</div>'; if (S.color) r.style.setProperty('--accent', S.color); r.classList.add('s-' + S.id); r.querySelector('.n').textContent = p.pct + '%'; r.querySelector('b').textContent = S.name; r.querySelector('span').textContent = p.done + ' / ' + p.total + ' questions réussies'; r.querySelector('.bar i').style.width = p.pct + '%'; r.onclick = () => chooseSubject(S.id); st.append(r); });
   m.append(st);
+}
+
+// ---------- Bibliothèque de cours ----------
+let libRows = null; // cache de la liste (remis à null après un ajout / une suppression)
+function saveBlob(blob, name) { const a = document.createElement('a'); const u = URL.createObjectURL(blob); a.href = u; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+function chapterTitles(sid, ids) { const S = SUBJECTS.find(s => s.id === sid); if (!S) return []; return (ids || []).map(id => { const c = S.chapters.find(x => x.id === id); return c && c.title; }).filter(Boolean); }
+function libraryNeedsLogin(m) {
+  if (!Cloud.enabled()) { m.append(el('div', 'empty', 'Les comptes ne sont pas activés dans cette version.')); return true; }
+  if (!device.user) {
+    m.append(el('div', 'empty', 'Connecte-toi pour accéder à la bibliothèque de la classe.'));
+    const b = el('button', 'btn', 'Se connecter ou créer un compte'); b.onclick = () => go({ name:'auth', mode:'login' }, false); m.append(b); return true;
+  }
+  if (!Cloud.online()) { m.append(el('p', 'formmsg bad', 'Hors ligne : la bibliothèque a besoin d\'internet.')); return true; }
+  return false;
+}
+function vLibrary(m) {
+  setTop('Bibliothèque', true);
+  if (libraryNeedsLogin(m)) return;
+  const filter = view.subject || subj().id;
+  m.append(el('h2', null, 'Bibliothèque de la classe'));
+  m.append(el('p', 'sub', 'Les fichiers de cours ajoutés par les élèves de la promo. Ajoute les tiens pour que tout le monde en profite.'));
+  const chips = el('div', 'chips'); chips.style.marginBottom = '14px';
+  [{ id:'all', short:'Toutes' }].concat(SUBJECTS).forEach(S => { const b = el('button', 'chip' + (filter === S.id ? ' on' : ''), S.short); b.onclick = () => { view.subject = S.id; render(); }; chips.append(b); });
+  m.append(chips);
+  const actions = el('div', 'stack');
+  const addWrap = el('div');
+  const add = el('button', 'btn ghost', 'Ajouter un fichier');
+  add.onclick = () => { if (addWrap.firstChild) { addWrap.innerHTML = ''; return; } addWrap.append(libraryUploadForm(filter === 'all' ? subj().id : filter, () => { libRows = null; render(); })); };
+  const pack = el('button', 'btn', filter === 'all' ? 'Pack IA : choisis une matière' : 'Pack IA (ZIP + prompt)');
+  pack.disabled = filter === 'all';
+  pack.onclick = async () => {
+    msg.hidden = true; pack.disabled = true; const old = pack.textContent; pack.textContent = 'Préparation…';
+    try {
+      const rows = (libRows || await Cloud.libraryList() || []).filter(r => r.subject === filter);
+      const res = await buildPack(filter, rows, (i, n) => { pack.textContent = n ? 'Préparation… (' + i + '/' + n + ')' : 'Préparation…'; });
+      saveBlob(res.blob, res.filename);
+      showPromptModal('Pack IA : ' + (SUBJECTS.find(s => s.id === filter) || {}).name, res.prompt);
+    } catch (e) { msg.show(e.message || fmtErr(e)); }
+    pack.disabled = false; pack.textContent = old;
+  };
+  actions.append(add, addWrap, pack);
+  m.append(actions);
+  const msg = msgBox(); msg.style.marginTop = '12px'; m.append(msg);
+  const list = el('div', 'stack'); list.style.marginTop = '14px'; list.append(el('p', 'sub', 'Chargement…')); m.append(list);
+  const show = rows => {
+    list.innerHTML = '';
+    const mine = rows.filter(r => filter === 'all' || r.subject === filter);
+    if (!mine.length) { list.append(el('div', 'empty', 'Aucun fichier pour cette matière. Sois le premier à en ajouter !')); return; }
+    mine.forEach(r => list.append(libraryRow(r, filter === 'all', msg)));
+  };
+  if (libRows) show(libRows);
+  else Cloud.libraryList().then(rows => {
+    if (!rows) { list.innerHTML = ''; list.append(el('p', 'formmsg bad', 'Impossible de charger la bibliothèque : ' + (Cloud.lastError() || 'pas de connexion') + '. Si le message parle de « permission denied », exécute supabase/library.sql dans Supabase.')); return; }
+    libRows = rows; show(rows);
+  });
+}
+// ---- Pack IA : ZIP (prompt + cours officiels + fichiers de la matière) et popup du prompt ----
+async function buildPack(subjectId, rows, onProgress) {
+  const S = SUBJECTS.find(s => s.id === subjectId);
+  if (!S) throw new Error('Matière inconnue.');
+  if (!window.JSZip) throw new Error('Le module ZIP n\'est pas chargé : recharge l\'app.');
+  const slug = Library.safeFileName(S.name).replace(/\.[A-Za-z0-9]+$/, '') || 'matiere';
+  const prompt = Library.buildPrompt(S.name, rows.length);
+  const zip = new JSZip();
+  zip.file('PROMPT.md', prompt + '\n');
+  zip.file('cours_officiels_' + slug + '.md', Library.officialMd(S, { simple: SIMPLE, questions: qsOf(S.id) }));
+  const taken = new Set();
+  for (let i = 0; i < rows.length; i++) {
+    onProgress && onProgress(i, rows.length);
+    let blob;
+    try { blob = await Cloud.libraryDownload(rows[i].file_path); } catch (e) { throw new Error('Impossible de récupérer « ' + rows[i].file_name + ' » : ' + fmtErr(e)); }
+    zip.file('fichiers/' + Library.uniqueName(Library.safeFileName(rows[i].file_name), taken), blob);
+  }
+  onProgress && onProgress(rows.length, rows.length);
+  return { blob: await zip.generateAsync({ type: 'blob' }), filename: 'pack-ia-' + slug + '.zip', prompt };
+}
+function showPromptModal(title, prompt) {
+  const close = () => { document.removeEventListener('keydown', onKey); ov.remove(); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  const ov = el('div', 'modal-ov'); ov.onclick = e => { if (e.target === ov) close(); };
+  const box = el('div', 'modal card stack'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
+  box.append(el('h2', null, title));
+  box.append(el('p', 'sub', 'Le ZIP est téléchargé. Décompresse-le, envoie son contenu à ton IA, puis colle ce prompt.'));
+  const ta = el('textarea', 'inp'); ta.readOnly = true; ta.value = prompt; ta.rows = 12; box.append(ta);
+  const cp = el('button', 'btn', 'Copier le prompt');
+  cp.onclick = async () => {
+    try { await navigator.clipboard.writeText(prompt); } catch (e) { ta.focus(); ta.select(); try { document.execCommand('copy'); } catch (e2) {} }
+    cp.textContent = 'Copié !'; setTimeout(() => { cp.textContent = 'Copier le prompt'; }, 2000);
+  };
+  const cl = el('button', 'btn ghost', 'Fermer'); cl.onclick = close;
+  box.append(cp, cl); ov.append(box); document.body.append(ov); document.addEventListener('keydown', onKey);
+}
+function libraryRow(r, showSubject, msg) {
+  const d = el('div', 'card arow'); const t = el('div', 't');
+  t.append(el('b', null, r.title));
+  const S = SUBJECTS.find(s => s.id === r.subject);
+  const chs = chapterTitles(r.subject, r.chapters);
+  const where = [showSubject ? (S ? S.name : r.subject) : null, chs.length ? chs.join(', ') : null].filter(Boolean).join(' · ');
+  if (where) t.append(el('span', 'sub block', where));
+  t.append(el('span', 'sub block', [r.uploader_name || 'Anonyme', new Date(r.created_at).toLocaleDateString('fr-FR'), Library.fmtSize(r.size)].join(' · ')));
+  const btns = el('div', 'btnrow');
+  const dl = el('button', 'btn small', 'Télécharger');
+  dl.onclick = async () => {
+    dl.disabled = true; msg.hidden = true;
+    try { saveBlob(await Cloud.libraryDownload(r.file_path), r.file_name); } catch (e) { msg.show('Téléchargement impossible : ' + fmtErr(e)); }
+    dl.disabled = false;
+  };
+  btns.append(dl);
+  if (device.user && (device.user.admin || r.uploader_id === device.user.id)) {
+    const x = el('button', 'btn ghost small', 'Supprimer'); let armed = false;
+    x.onclick = async () => {
+      if (!armed) { armed = true; x.textContent = 'Confirmer'; return; }
+      x.disabled = true;
+      try { await Cloud.libraryDelete(r); libRows = null; render(); } catch (e) { x.disabled = false; msg.show('Suppression impossible : ' + fmtErr(e)); }
+    };
+    btns.append(x);
+  }
+  d.append(t, btns);
+  return d;
+}
+function libraryUploadForm(subjectId, onDone) {
+  const f = el('div', 'card stack'); f.style.marginTop = '12px';
+  const fl = el('label', 'lbl', 'Fichier'); const file = el('input', 'inp'); file.type = 'file'; file.id = 'lib-file'; fl.htmlFor = 'lib-file';
+  file.accept = Object.keys(Library.EXT_MIME).map(e => '.' + e).join(',');
+  const tl = el('label', 'lbl', 'Titre'); const title = el('input', 'inp'); title.id = 'lib-title'; tl.htmlFor = 'lib-title'; title.placeholder = 'Ex. Cours 3 : lois usuelles';
+  const sl = el('label', 'lbl', 'Matière (obligatoire)'); const sel = el('select', 'inp'); sel.id = 'lib-subject'; sl.htmlFor = 'lib-subject';
+  SUBJECTS.forEach(S => { const o = el('option', null, S.name); o.value = S.id; if (S.id === subjectId) o.selected = true; sel.append(o); });
+  const cl = el('label', 'lbl', 'Chapitres concernés (facultatif)'); const chaps = el('div', 'chips');
+  const picked = new Set();
+  const paint = () => {
+    chaps.innerHTML = ''; picked.clear();
+    const S = SUBJECTS.find(s => s.id === sel.value);
+    (S ? S.chapters : []).forEach(c => { const b = el('button', 'chip', c.title); b.type = 'button'; b.onclick = () => { if (picked.has(c.id)) picked.delete(c.id); else picked.add(c.id); b.classList.toggle('on', picked.has(c.id)); }; chaps.append(b); });
+  };
+  sel.onchange = paint; paint();
+  let touched = false; title.oninput = () => { touched = true; };
+  file.onchange = () => { if (!touched && file.files[0]) title.value = file.files[0].name.replace(/\.[^.]+$/, ''); };
+  const msg = msgBox(); const go_ = el('button', 'btn', 'Envoyer');
+  go_.onclick = async () => {
+    msg.hidden = true;
+    const fi = file.files[0]; const v = Library.validateUpload(fi);
+    if (!v.ok) { msg.show(v.error); return; }
+    if (!sel.value) { msg.show('Choisis la matière.'); return; }
+    go_.disabled = true; go_.textContent = 'Envoi…';
+    try {
+      await Cloud.libraryUpload(fi, { subject: sel.value, chapters: [...picked], title: title.value.trim() || fi.name, mime: v.mime, uploaderName: device.user.name });
+      msg.show('Fichier ajouté, merci !', true); setTimeout(onDone, 600);
+    } catch (e) { go_.disabled = false; go_.textContent = 'Envoyer'; msg.show('Envoi impossible : ' + fmtErr(e)); }
+  };
+  f.append(fl, file, tl, title, sl, sel, cl, chaps, msg, go_);
+  return f;
 }
 
 // ---------- Admin ----------

@@ -233,7 +233,7 @@ function vCourses(m) {
   m.append(el('h2', null, S.name));
   m.append(el('p', 'sub', 'Chaque chapitre a une explication simple (pour comprendre) et une fiche détaillée (pour réviser).'));
   const lib = el('button', 'btn ghost', 'Bibliothèque de la classe (fichiers des élèves)'); lib.style.marginBottom = '14px';
-  lib.onclick = () => go({ name:'library', subject:S.id });
+  lib.onclick = () => { libRows = null; go({ name:'library', subject:S.id }); };
   m.append(lib);
   partsOf(S).forEach(P => {
     if (P.nolist) return;
