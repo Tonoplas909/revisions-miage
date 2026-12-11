@@ -1,6 +1,6 @@
 import os, json
 src = os.path.dirname(os.path.abspath(__file__)) + '/src'
-order = ['config.js','cloud.js','packs.js','data.js','cours_proba.js','simple_proba.js','qcm_proba.js','notes_proba.js','cours_stats.js','simple_stats.js','qcm_stats.js','multi_stats.js','cours_ml.js','simple_ml.js','qcm_ml.js','cours_angular.js','simple_angular.js','qcm_angular.js','cours_comm.js','simple_comm.js','qcm_comm.js','cours_comm2.js','qcm_comm2.js', 'qcm_comm3.js','cours_msi.js','simple_msi.js','qcm_msi.js','figs_ireb.js','cours_ireb.js','simple_ireb.js','qcm_ireb.js','qcm_ireb2.js','uml_ireb.js','cours_java.js','simple_java.js','qcm_java.js','finalize.js','app.js']
+order = ['config.js','cloud.js','packs.js','data.js','cours_proba.js','simple_proba.js','qcm_proba.js','notes_proba.js','cours_stats.js','simple_stats.js','qcm_stats.js','multi_stats.js','cours_ml.js','simple_ml.js','qcm_ml.js','cours_angular.js','simple_angular.js','qcm_angular.js','cours_comm.js','simple_comm.js','qcm_comm.js','cours_comm2.js','qcm_comm2.js', 'qcm_comm3.js','cours_msi.js','simple_msi.js','qcm_msi.js','figs_ireb.js','cours_ireb.js','simple_ireb.js','qcm_ireb.js','qcm_ireb2.js','uml_ireb.js','cours_java.js','simple_java.js','qcm_java.js','finalize.js','library.js','app.js']
 js = '\n'.join(open(os.path.join(src,f)).read() for f in order)
 css = open(os.path.join(src,'app.css')).read()
 tpl = open(os.path.join(src,'template.html')).read()
