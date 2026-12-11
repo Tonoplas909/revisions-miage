@@ -1,4 +1,4 @@
-const C='revisions-v27';
+const C='revisions-v28';
 const FILES=['./','index.html','vendor/supabase.js','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png','fiches/Fiche_revision_Outils_ingenierie_besoins.pdf','fiches/Fiche_revision_Communication_4_Business.pdf','fiches/Fiche_diagrammes_UML_chapitre3.pdf'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});

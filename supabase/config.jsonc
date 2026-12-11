@@ -1,0 +1,10 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  "project_id": "revisions-miage",
+  // Seuls les réglages déclarés ici sont poussés (npx supabase config push) ; le reste du projet reste inchangé.
+  "auth": {
+    "site_url": "https://tonoplas909.github.io/revisions-miage/",
+    "additional_redirect_urls": ["https://tonoplas909.github.io/revisions-miage/"],
+    "email": { "enable_confirmations": false }
+  }
+}
