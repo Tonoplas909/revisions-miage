@@ -77,6 +77,33 @@ window.Cloud = (function(){
     if (p.error || g.error) return null;
     return { profiles: p.data || [], progress: g.data || [] };
   }
+  // ---------- Bibliothèque de cours (bucket privé « library » + table library_files) ----------
+  async function libraryList() {
+    const r = await wrap(() => sb.from('library_files').select('*').order('created_at', { ascending: false }));
+    lastError = r.error ? (r.error.message || String(r.error)) : null;
+    return r.error ? null : r.data;
+  }
+  async function libraryUpload(file, meta) {
+    const uid = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2);
+    const path = meta.subject + '/' + uid + '-' + window.Library.safeFileName(file.name);
+    const up = await sb.storage.from('library').upload(path, file, { contentType: meta.mime, upsert: false });
+    if (up.error) throw up.error;
+    const row = { subject: meta.subject, chapters: meta.chapters || [], title: meta.title, file_path: path, file_name: file.name, size: file.size, mime: meta.mime, uploader_name: meta.uploaderName || null };
+    const ins = await sb.from('library_files').insert(row).select().single();
+    if (ins.error) { await wrap(() => sb.storage.from('library').remove([path])); throw ins.error; }
+    return ins.data;
+  }
+  async function libraryDownload(path) {
+    const r = await sb.storage.from('library').download(path);
+    if (r.error) throw r.error;
+    return r.data;
+  }
+  async function libraryDelete(row) {
+    const s = await sb.storage.from('library').remove([row.file_path]);
+    if (s.error) throw s.error;
+    const r = await sb.from('library_files').delete().eq('id', row.id);
+    if (r.error) throw r.error;
+  }
   function onAuth(cb) { if (ok()) sb.auth.onAuthStateChange((ev, s) => cb(ev, s)); }
-  return { lastError: () => lastError, resetPassword, updatePassword, enabled: ok, online, session, signUp, signIn, signOut, profile, pullProgress, pushProgress, exams, addExam, delExam, packs, addPack, setPackActive, delPack, members, onAuth };
+  return { lastError: () => lastError, resetPassword, updatePassword, enabled: ok, online, session, signUp, signIn, signOut, profile, pullProgress, pushProgress, exams, addExam, delExam, packs, addPack, setPackActive, delPack, members, libraryList, libraryUpload, libraryDownload, libraryDelete, onAuth };
 })();
