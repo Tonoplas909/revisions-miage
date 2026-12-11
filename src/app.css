@@ -238,3 +238,7 @@ pre.code .slot.ok{border-color:#3ecf8e;background:rgba(62,207,142,.2)} pre.code 
 pre.code.txt{font-family:var(--f-body);font-size:15px;line-height:2.2;background:var(--surface2);color:var(--ink);border:1px solid var(--line)}
 pre.code.txt .slot{min-width:64px;font-weight:600}
 .oline.txt{font-family:var(--f-body);font-size:14px;background:var(--surface2);color:var(--ink)}
+/* Fenêtre modale (Pack IA) */
+.modal-ov{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px}
+.modal{width:100%;max-width:560px;max-height:92vh;overflow-y:auto;box-shadow:0 12px 40px rgba(0,0,0,.35)}
+.modal textarea.inp{font:inherit;font-size:14px;line-height:1.45;resize:vertical;min-height:180px}

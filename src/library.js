@@ -52,6 +52,7 @@
     s = s.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '`$1`');
     s = s.replace(/<li[^>]*>/gi, '\n- ').replace(/<\/li>/gi, '');
     s = s.replace(/<\/t[dh]>\s*<t[dh][^>]*>/gi, ' | ').replace(/<\/tr>/gi, '\n');
+    s = s.replace(/<\/span>\s*(?=<(p|div|ul|ol|table)\b)/gi, '\n\n');
     s = s.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|ul|ol|table|tr)>/gi, '\n\n');
     s = s.replace(/<[^>]+>/g, '');
     s = s.replace(/&(amp|lt|gt|nbsp|quot|#39);/g, m => ENT[m]);

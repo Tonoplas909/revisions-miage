@@ -86,7 +86,8 @@ window.Cloud = (function(){
   async function libraryUpload(file, meta) {
     const uid = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2);
     const path = meta.subject + '/' + uid + '-' + window.Library.safeFileName(file.name);
-    const up = await sb.storage.from('library').upload(path, file, { contentType: meta.mime, upsert: false });
+    // Le navigateur laisse parfois le type vide (.md, .docx…) : on force celui déduit de l'extension, sinon le bucket refuse le fichier.
+    const up = await sb.storage.from('library').upload(path, new File([file], file.name, { type: meta.mime }), { contentType: meta.mime, upsert: false });
     if (up.error) throw up.error;
     const row = { subject: meta.subject, chapters: meta.chapters || [], title: meta.title, file_path: path, file_name: file.name, size: file.size, mime: meta.mime, uploader_name: meta.uploaderName || null };
     const ins = await sb.from('library_files').insert(row).select().single();

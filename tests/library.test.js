@@ -43,6 +43,10 @@ test('htmlToMd convertit le HTML courant', () => {
   assert.match(md, /### Titre/); assert.match(md, /\*\*mot\*\*/); assert.match(md, /\*un autre\*/);
   assert.match(md, /& /); assert.match(md, /- a/); assert.match(md, /- b/); assert.doesNotMatch(md, /</);
 });
+test('htmlToMd sépare un terme (span) de sa définition (p)', () => {
+  const md = L.htmlToMd('<div class="dict"><div><span>Terme</span><p>Définition</p></div></div>');
+  assert.match(md, /Terme\n+Définition/);
+});
 test('officialMd contient cours, bonnes réponses et explications', () => {
   const S = { name: 'Proba', chapters: [{ id: 'c1', title: 'Chapitre Un', sub: 'Sous-titre', html: '<p>Fiche</p>' }] };
   const ctx = { simple: { c1: '<p>Simple</p>' }, questions: [

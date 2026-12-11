@@ -740,7 +740,19 @@ function vLibrary(m) {
   const addWrap = el('div');
   const add = el('button', 'btn ghost', 'Ajouter un fichier');
   add.onclick = () => { if (addWrap.firstChild) { addWrap.innerHTML = ''; return; } addWrap.append(libraryUploadForm(filter === 'all' ? subj().id : filter, () => { libRows = null; render(); })); };
-  actions.append(add, addWrap);
+  const pack = el('button', 'btn', filter === 'all' ? 'Pack IA : choisis une matière' : 'Pack IA (ZIP + prompt)');
+  pack.disabled = filter === 'all';
+  pack.onclick = async () => {
+    msg.hidden = true; pack.disabled = true; const old = pack.textContent; pack.textContent = 'Préparation…';
+    try {
+      const rows = (libRows || await Cloud.libraryList() || []).filter(r => r.subject === filter);
+      const res = await buildPack(filter, rows, (i, n) => { pack.textContent = n ? 'Préparation… (' + i + '/' + n + ')' : 'Préparation…'; });
+      saveBlob(res.blob, res.filename);
+      showPromptModal('Pack IA : ' + (SUBJECTS.find(s => s.id === filter) || {}).name, res.prompt);
+    } catch (e) { msg.show(e.message || fmtErr(e)); }
+    pack.disabled = false; pack.textContent = old;
+  };
+  actions.append(add, addWrap, pack);
   m.append(actions);
   const msg = msgBox(); msg.style.marginTop = '12px'; m.append(msg);
   const list = el('div', 'stack'); list.style.marginTop = '14px'; list.append(el('p', 'sub', 'Chargement…')); m.append(list);
@@ -755,6 +767,42 @@ function vLibrary(m) {
     if (!rows) { list.innerHTML = ''; list.append(el('p', 'formmsg bad', 'Impossible de charger la bibliothèque : ' + (Cloud.lastError() || 'pas de connexion') + '. Si le message parle de « permission denied », exécute supabase/library.sql dans Supabase.')); return; }
     libRows = rows; show(rows);
   });
+}
+// ---- Pack IA : ZIP (prompt + cours officiels + fichiers de la matière) et popup du prompt ----
+async function buildPack(subjectId, rows, onProgress) {
+  const S = SUBJECTS.find(s => s.id === subjectId);
+  if (!S) throw new Error('Matière inconnue.');
+  if (!window.JSZip) throw new Error('Le module ZIP n\'est pas chargé : recharge l\'app.');
+  const slug = Library.safeFileName(S.name).replace(/\.[A-Za-z0-9]+$/, '') || 'matiere';
+  const prompt = Library.buildPrompt(S.name, rows.length);
+  const zip = new JSZip();
+  zip.file('PROMPT.md', prompt + '\n');
+  zip.file('cours_officiels_' + slug + '.md', Library.officialMd(S, { simple: SIMPLE, questions: qsOf(S.id) }));
+  const taken = new Set();
+  for (let i = 0; i < rows.length; i++) {
+    onProgress && onProgress(i, rows.length);
+    let blob;
+    try { blob = await Cloud.libraryDownload(rows[i].file_path); } catch (e) { throw new Error('Impossible de récupérer « ' + rows[i].file_name + ' » : ' + fmtErr(e)); }
+    zip.file('fichiers/' + Library.uniqueName(Library.safeFileName(rows[i].file_name), taken), blob);
+  }
+  onProgress && onProgress(rows.length, rows.length);
+  return { blob: await zip.generateAsync({ type: 'blob' }), filename: 'pack-ia-' + slug + '.zip', prompt };
+}
+function showPromptModal(title, prompt) {
+  const close = () => { document.removeEventListener('keydown', onKey); ov.remove(); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  const ov = el('div', 'modal-ov'); ov.onclick = e => { if (e.target === ov) close(); };
+  const box = el('div', 'modal card stack'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
+  box.append(el('h2', null, title));
+  box.append(el('p', 'sub', 'Le ZIP est téléchargé. Décompresse-le, envoie son contenu à ton IA, puis colle ce prompt.'));
+  const ta = el('textarea', 'inp'); ta.readOnly = true; ta.value = prompt; ta.rows = 12; box.append(ta);
+  const cp = el('button', 'btn', 'Copier le prompt');
+  cp.onclick = async () => {
+    try { await navigator.clipboard.writeText(prompt); } catch (e) { ta.focus(); ta.select(); try { document.execCommand('copy'); } catch (e2) {} }
+    cp.textContent = 'Copié !'; setTimeout(() => { cp.textContent = 'Copier le prompt'; }, 2000);
+  };
+  const cl = el('button', 'btn ghost', 'Fermer'); cl.onclick = close;
+  box.append(cp, cl); ov.append(box); document.body.append(ov); document.addEventListener('keydown', onKey);
 }
 function libraryRow(r, showSubject, msg) {
   const d = el('div', 'card arow'); const t = el('div', 't');
