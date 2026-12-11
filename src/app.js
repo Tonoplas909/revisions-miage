@@ -63,11 +63,11 @@ function render() {
   const chip = $('#subjchip');
   chip.hidden = !subjViews.includes(view.name);
   chip.querySelector('span').textContent = subj().short;
-  const tabFor = { home:'home', subject:'home', courses:'courses', chapter:'courses', quizsetup:'quizsetup', quiz:'quizsetup', result:'quizsetup', errors:'errors', account:'account', admin:'account' };
+  const tabFor = { home:'home', subject:'home', courses:'courses', chapter:'courses', library:'courses', quizsetup:'quizsetup', quiz:'quizsetup', result:'quizsetup', errors:'errors', account:'account', admin:'account' };
   $('.tabs').hidden = view.name === 'auth';
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === tabFor[view.name]));
   const m = $('#main'); m.innerHTML = '';
-  ({ auth:vAuth, home:vHome, subject:vSubject, courses:vCourses, chapter:vChapter, quizsetup:vSetup, quiz:vQuiz, result:vResult, errors:vErrors, account:vAccount, admin:vAdmin })[view.name](m);
+  ({ auth:vAuth, home:vHome, subject:vSubject, courses:vCourses, chapter:vChapter, library:vLibrary, quizsetup:vSetup, quiz:vQuiz, result:vResult, errors:vErrors, account:vAccount, admin:vAdmin })[view.name](m);
 }
 
 // ---------- Accueil : choix de la matière + examens à venir ----------
@@ -232,6 +232,9 @@ function vCourses(m) {
   const S = subj(); setTop('Cours', false);
   m.append(el('h2', null, S.name));
   m.append(el('p', 'sub', 'Chaque chapitre a une explication simple (pour comprendre) et une fiche détaillée (pour réviser).'));
+  const lib = el('button', 'btn ghost', 'Bibliothèque de la classe (fichiers des élèves)'); lib.style.marginBottom = '14px';
+  lib.onclick = () => go({ name:'library', subject:S.id });
+  m.append(lib);
   partsOf(S).forEach(P => {
     if (P.nolist) return;
     if (P.label) m.append(el('h3', 'sect', P.label));
@@ -709,6 +712,109 @@ function vAccount(m) {
   const st = el('div', 'stack');
   SUBJECTS.forEach(S => { const p = subjectProgress(S); const r = el('button', 'row'); r.innerHTML = '<div class="n"></div><div class="t"><b></b><span></span><div class="bar dk"><i></i></div></div><div class="chev">›</div>'; if (S.color) r.style.setProperty('--accent', S.color); r.classList.add('s-' + S.id); r.querySelector('.n').textContent = p.pct + '%'; r.querySelector('b').textContent = S.name; r.querySelector('span').textContent = p.done + ' / ' + p.total + ' questions réussies'; r.querySelector('.bar i').style.width = p.pct + '%'; r.onclick = () => chooseSubject(S.id); st.append(r); });
   m.append(st);
+}
+
+// ---------- Bibliothèque de cours ----------
+let libRows = null; // cache de la liste (remis à null après un ajout / une suppression)
+function saveBlob(blob, name) { const a = document.createElement('a'); const u = URL.createObjectURL(blob); a.href = u; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+function chapterTitles(sid, ids) { const S = SUBJECTS.find(s => s.id === sid); if (!S) return []; return (ids || []).map(id => { const c = S.chapters.find(x => x.id === id); return c && c.title; }).filter(Boolean); }
+function libraryNeedsLogin(m) {
+  if (!Cloud.enabled()) { m.append(el('div', 'empty', 'Les comptes ne sont pas activés dans cette version.')); return true; }
+  if (!device.user) {
+    m.append(el('div', 'empty', 'Connecte-toi pour accéder à la bibliothèque de la classe.'));
+    const b = el('button', 'btn', 'Se connecter ou créer un compte'); b.onclick = () => go({ name:'auth', mode:'login' }, false); m.append(b); return true;
+  }
+  if (!Cloud.online()) { m.append(el('p', 'formmsg bad', 'Hors ligne : la bibliothèque a besoin d\'internet.')); return true; }
+  return false;
+}
+function vLibrary(m) {
+  setTop('Bibliothèque', true);
+  if (libraryNeedsLogin(m)) return;
+  const filter = view.subject || subj().id;
+  m.append(el('h2', null, 'Bibliothèque de la classe'));
+  m.append(el('p', 'sub', 'Les fichiers de cours ajoutés par les élèves de la promo. Ajoute les tiens pour que tout le monde en profite.'));
+  const chips = el('div', 'chips'); chips.style.marginBottom = '14px';
+  [{ id:'all', short:'Toutes' }].concat(SUBJECTS).forEach(S => { const b = el('button', 'chip' + (filter === S.id ? ' on' : ''), S.short); b.onclick = () => { view.subject = S.id; render(); }; chips.append(b); });
+  m.append(chips);
+  const actions = el('div', 'stack');
+  const addWrap = el('div');
+  const add = el('button', 'btn ghost', 'Ajouter un fichier');
+  add.onclick = () => { if (addWrap.firstChild) { addWrap.innerHTML = ''; return; } addWrap.append(libraryUploadForm(filter === 'all' ? subj().id : filter, () => { libRows = null; render(); })); };
+  actions.append(add, addWrap);
+  m.append(actions);
+  const msg = msgBox(); msg.style.marginTop = '12px'; m.append(msg);
+  const list = el('div', 'stack'); list.style.marginTop = '14px'; list.append(el('p', 'sub', 'Chargement…')); m.append(list);
+  const show = rows => {
+    list.innerHTML = '';
+    const mine = rows.filter(r => filter === 'all' || r.subject === filter);
+    if (!mine.length) { list.append(el('div', 'empty', 'Aucun fichier pour cette matière. Sois le premier à en ajouter !')); return; }
+    mine.forEach(r => list.append(libraryRow(r, filter === 'all', msg)));
+  };
+  if (libRows) show(libRows);
+  else Cloud.libraryList().then(rows => {
+    if (!rows) { list.innerHTML = ''; list.append(el('p', 'formmsg bad', 'Impossible de charger la bibliothèque : ' + (Cloud.lastError() || 'pas de connexion') + '. Si le message parle de « permission denied », exécute supabase/library.sql dans Supabase.')); return; }
+    libRows = rows; show(rows);
+  });
+}
+function libraryRow(r, showSubject, msg) {
+  const d = el('div', 'card arow'); const t = el('div', 't');
+  t.append(el('b', null, r.title));
+  const S = SUBJECTS.find(s => s.id === r.subject);
+  const chs = chapterTitles(r.subject, r.chapters);
+  const where = [showSubject ? (S ? S.name : r.subject) : null, chs.length ? chs.join(', ') : null].filter(Boolean).join(' · ');
+  if (where) t.append(el('span', 'sub block', where));
+  t.append(el('span', 'sub block', [r.uploader_name || 'Anonyme', new Date(r.created_at).toLocaleDateString('fr-FR'), Library.fmtSize(r.size)].join(' · ')));
+  const btns = el('div', 'btnrow');
+  const dl = el('button', 'btn small', 'Télécharger');
+  dl.onclick = async () => {
+    dl.disabled = true; msg.hidden = true;
+    try { saveBlob(await Cloud.libraryDownload(r.file_path), r.file_name); } catch (e) { msg.show('Téléchargement impossible : ' + fmtErr(e)); }
+    dl.disabled = false;
+  };
+  btns.append(dl);
+  if (device.user && (device.user.admin || r.uploader_id === device.user.id)) {
+    const x = el('button', 'btn ghost small', 'Supprimer'); let armed = false;
+    x.onclick = async () => {
+      if (!armed) { armed = true; x.textContent = 'Confirmer'; return; }
+      x.disabled = true;
+      try { await Cloud.libraryDelete(r); libRows = null; render(); } catch (e) { x.disabled = false; msg.show('Suppression impossible : ' + fmtErr(e)); }
+    };
+    btns.append(x);
+  }
+  d.append(t, btns);
+  return d;
+}
+function libraryUploadForm(subjectId, onDone) {
+  const f = el('div', 'card stack'); f.style.marginTop = '12px';
+  const fl = el('label', 'lbl', 'Fichier'); const file = el('input', 'inp'); file.type = 'file'; file.id = 'lib-file'; fl.htmlFor = 'lib-file';
+  file.accept = Object.keys(Library.EXT_MIME).map(e => '.' + e).join(',');
+  const tl = el('label', 'lbl', 'Titre'); const title = el('input', 'inp'); title.id = 'lib-title'; tl.htmlFor = 'lib-title'; title.placeholder = 'Ex. Cours 3 : lois usuelles';
+  const sl = el('label', 'lbl', 'Matière (obligatoire)'); const sel = el('select', 'inp'); sel.id = 'lib-subject'; sl.htmlFor = 'lib-subject';
+  SUBJECTS.forEach(S => { const o = el('option', null, S.name); o.value = S.id; if (S.id === subjectId) o.selected = true; sel.append(o); });
+  const cl = el('label', 'lbl', 'Chapitres concernés (facultatif)'); const chaps = el('div', 'chips');
+  const picked = new Set();
+  const paint = () => {
+    chaps.innerHTML = ''; picked.clear();
+    const S = SUBJECTS.find(s => s.id === sel.value);
+    (S ? S.chapters : []).forEach(c => { const b = el('button', 'chip', c.title); b.type = 'button'; b.onclick = () => { if (picked.has(c.id)) picked.delete(c.id); else picked.add(c.id); b.classList.toggle('on', picked.has(c.id)); }; chaps.append(b); });
+  };
+  sel.onchange = paint; paint();
+  let touched = false; title.oninput = () => { touched = true; };
+  file.onchange = () => { if (!touched && file.files[0]) title.value = file.files[0].name.replace(/\.[^.]+$/, ''); };
+  const msg = msgBox(); const go_ = el('button', 'btn', 'Envoyer');
+  go_.onclick = async () => {
+    msg.hidden = true;
+    const fi = file.files[0]; const v = Library.validateUpload(fi);
+    if (!v.ok) { msg.show(v.error); return; }
+    if (!sel.value) { msg.show('Choisis la matière.'); return; }
+    go_.disabled = true; go_.textContent = 'Envoi…';
+    try {
+      await Cloud.libraryUpload(fi, { subject: sel.value, chapters: [...picked], title: title.value.trim() || fi.name, mime: v.mime, uploaderName: device.user.name });
+      msg.show('Fichier ajouté, merci !', true); setTimeout(onDone, 600);
+    } catch (e) { go_.disabled = false; go_.textContent = 'Envoyer'; msg.show('Envoi impossible : ' + fmtErr(e)); }
+  };
+  f.append(fl, file, tl, title, sl, sel, cl, chaps, msg, go_);
+  return f;
 }
 
 // ---------- Admin ----------
